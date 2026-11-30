@@ -65,6 +65,11 @@ export class GitOperations {
 	private readonly repositories = new Set<string>();
 	private readonly repositoryChecks = new Map<string, Promise<boolean>>();
 	private readonly fetches = new Map<string, Promise<void>>();
+	/**
+	 * Called when an automatic commit fails. The change is already on disk and stays there,
+	 * uncommitted; the browser server forwards this to open pages as a warning.
+	 */
+	onCommitWarning?: (message: string) => void;
 
 	constructor(projectRoot: string, config: BacklogConfig | null = null, configLoader?: GitConfigLoader) {
 		this.projectRoot = projectRoot;
@@ -145,7 +150,28 @@ export class GitOperations {
 		await this.commitFiles(commitMessage, [filePath]);
 	}
 
+	/**
+	 * A failed automatic commit never fails the edit that triggered it: the file is already saved,
+	 * so the change is left uncommitted and a warning is reported instead.
+	 */
+	private warnNotCommitted(message: string, error: unknown): void {
+		const reason = (error instanceof Error ? error.message : String(error)).trim();
+		const warning = `Saved, but could not commit "${message.split("\n", 1)[0]}"; the change is left uncommitted. ${reason}`;
+		console.warn(warning);
+		try {
+			this.onCommitWarning?.(warning);
+		} catch {}
+	}
+
 	async commitChanges(message: string, repoRoot?: string | null): Promise<void> {
+		try {
+			await this.commitChangesStrict(message, repoRoot);
+		} catch (error) {
+			this.warnNotCommitted(message, error);
+		}
+	}
+
+	private async commitChangesStrict(message: string, repoRoot?: string | null): Promise<void> {
 		if (!(await this.isRepository(repoRoot ?? this.projectRoot))) {
 			return;
 		}
@@ -158,6 +184,14 @@ export class GitOperations {
 	}
 
 	async commitFiles(message: string, filePaths: string[], repoRoot?: string | null): Promise<void> {
+		try {
+			await this.commitFilesStrict(message, filePaths, repoRoot);
+		} catch (error) {
+			this.warnNotCommitted(message, error);
+		}
+	}
+
+	private async commitFilesStrict(message: string, filePaths: string[], repoRoot?: string | null): Promise<void> {
 		const uniqueFilePaths = Array.from(new Set(filePaths.map((path) => path.trim()).filter((path) => path.length > 0)));
 		if (uniqueFilePaths.length === 0) {
 			return;
@@ -173,7 +207,7 @@ export class GitOperations {
 			}
 			if (pathsByRepo.size > 1) {
 				for (const [pathRepoRoot, repoPaths] of pathsByRepo) {
-					await this.commitFiles(message, repoPaths, pathRepoRoot);
+					await this.commitFilesStrict(message, repoPaths, pathRepoRoot);
 				}
 				return;
 			}
@@ -718,25 +752,29 @@ export class GitOperations {
 
 		for (let attempt = 1; attempt <= 3; attempt += 1) {
 			if ((await this.hashFile(filePath)) !== expectedWorkingHash) {
-				throw lastError ?? new Error(`Task file changed before it could be committed: ${filePath}`);
+				this.warnNotCommitted(
+					actionMessages[action],
+					lastError ?? new Error(`Task file changed before it could be committed: ${filePath}`),
+				);
+				return;
 			}
 			try {
 				await this.execGit(["add", pathForAdd], { cwd: repoRoot });
 				expectedIndexEntries = await this.getIndexEntries(filePath);
 				onStaged?.(expectedIndexEntries);
-				await this.commitFiles(actionMessages[action], [filePath], repoRoot);
+				await this.commitFilesStrict(actionMessages[action], [filePath], repoRoot);
 				return;
 			} catch (error) {
 				lastError = error instanceof Error ? error : new Error(String(error));
 				if (attempt === 3) break;
 				const workingOwned = (await this.hashFile(filePath)) === expectedWorkingHash;
 				const indexOwned = indexEntriesEqual(await this.getIndexEntries(filePath), expectedIndexEntries);
-				if (!workingOwned || !indexOwned) throw lastError;
+				if (!workingOwned || !indexOwned) break;
 				await new Promise((resolve) => setTimeout(resolve, 2 ** (attempt - 1) * 100));
 			}
 		}
 
-		throw new Error(`Git operation 'commit task file ${filePath}' failed after 3 attempts: ${lastError?.message}`);
+		this.warnNotCommitted(actionMessages[action], lastError);
 	}
 
 	async stageBacklogDirectory(backlogDir = "backlog"): Promise<string | null> {

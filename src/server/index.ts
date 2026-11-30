@@ -297,6 +297,8 @@ export class BacklogServer {
 	constructor(projectPath: string) {
 		this.projectPath = projectPath;
 		this.core = new Core(projectPath, { enableWatchers: true });
+		// A failed automatic commit leaves the edit saved but uncommitted; tell open pages so.
+		this.core.git.onCommitWarning = (message) => this.broadcastGitWarning(message);
 	}
 
 	private async resolveMilestoneInput(milestone: string): Promise<string> {
@@ -395,6 +397,15 @@ export class BacklogServer {
 				} catch {}
 			}
 		}, 75);
+	}
+
+	private broadcastGitWarning(message: string) {
+		const payload = JSON.stringify({ type: "git-warning", message });
+		for (const ws of this.sockets) {
+			try {
+				ws.send(payload);
+			} catch {}
+		}
 	}
 
 	private broadcastConfigUpdated() {

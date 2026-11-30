@@ -44,7 +44,7 @@ import { getTaskTypeValues } from '../utils/task-type-config';
 import { createUrlPath } from './utils/urlHelpers';
 import { filterKanbanTasks } from './utils/kanban-tasks';
 import { reconcileById } from './utils/reconcile';
-import { parseBrowserLoadingState } from '../utils/browser-loading-state';
+import { parseBrowserLoadingState, parseGitWarning } from '../utils/browser-loading-state';
 
 type TaskRouteNavigationState = {
   taskModalFrom?: string;
@@ -282,6 +282,8 @@ function AppContent() {
   const archivedMilestonesRef = useRef<Milestone[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadingMessage, setLoadingMessage] = useState<string | null>(null);
+  // An automatic commit that failed: the edit is saved, only the commit is missing.
+  const [gitWarning, setGitWarning] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<Error | null>(null);
   const [duplicateRepairPlan, setDuplicateRepairPlan] = useState<DuplicateRepairPlan | null>(null);
   
@@ -821,6 +823,11 @@ function AppContent() {
     const ws = new WebSocket(`${protocol}//${window.location.host}`);
 	let disposed = false;
     ws.onmessage = (event) => {
+	  const gitWarningMessage = parseGitWarning(event.data);
+	  if (gitWarningMessage) {
+		setGitWarning(gitWarningMessage);
+		return;
+	  }
 	  const loadingState = parseBrowserLoadingState(event.data);
 	  if (loadingState?.type === 'loading') {
 		if (pendingDataRequestRef.current === null) protocolOnlyLoadingRef.current = true;
@@ -1106,6 +1113,22 @@ function AppContent() {
             <Route path="terminal" element={<TerminalPage />} />
           </Route>
       </Routes>
+
+      {gitWarning && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-1/2 z-[70] flex w-[min(36rem,calc(100%-2rem))] -translate-x-1/2 items-start justify-between gap-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 shadow-lg dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100"
+        >
+          <span className="min-w-0 break-words">{gitWarning}</span>
+          <button
+            type="button"
+            className="shrink-0 font-medium underline decoration-amber-400 underline-offset-2 hover:no-underline focus:outline-none focus:ring-2 focus:ring-amber-500"
+            onClick={() => setGitWarning(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       {taskRouteError && (
         <div

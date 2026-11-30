@@ -19,3 +19,13 @@ export function parseBrowserLoadingState(value: unknown): BrowserLoadingState | 
 
 	return null;
 }
+
+/** The server's notice that an automatic commit failed and the change was left uncommitted. */
+export function parseGitWarning(value: unknown): string | null {
+	if (typeof value !== "string" || !value.startsWith("{")) return null;
+	try {
+		const message = JSON.parse(value) as Record<string, unknown>;
+		if (message.type === "git-warning" && typeof message.message === "string") return message.message;
+	} catch {}
+	return null;
+}
