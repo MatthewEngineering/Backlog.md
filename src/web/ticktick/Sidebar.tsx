@@ -16,7 +16,9 @@ import {
 	IconTag,
 	IconWeek,
 } from "./icons";
-import { buildListTree, type ListNode, tasksForView, type ViewSpec } from "./model";
+import { milestoneRows } from "./milestoneStats";
+import { buildListTree, type ListNode, relativeDayLabel, tasksForView, type ViewSpec } from "./model";
+import { formatDay, storedDateToDayKey } from "../utils/planning";
 import { Popover, taskDropHandlers } from "./parts";
 import { useTick } from "./store";
 
@@ -90,6 +92,11 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 	const openCount = (view: ViewSpec) => tasksForView(tasks, view, context).filter((task) => !isDone(task)).length;
 
 	const tree = useMemo(() => buildListTree(milestones), [milestones]);
+	/** Rolled-up open story points per milestone (its own tasks plus those of milestones inside it). */
+	const openPointsByMilestone = useMemo(() => {
+		const rows = milestoneRows(tasks, milestones, { statuses, today, period: { from: today, to: today } });
+		return new Map(rows.map((row) => [milestoneKey(row.milestone.id), row.openPoints]));
+	}, [tasks, milestones, statuses, today]);
 	const smart: Array<{ view: ViewSpec; label: string; icon: ReactNode; onDrop?: (task: Task) => void }> = [
 		{
 			view: { kind: "today" },
@@ -150,6 +157,13 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 		const key = `list:${milestone.id}`;
 		const hasChildren = node.children.length > 0;
 		const isCollapsed = collapsed.has(key);
+		const due = storedDateToDayKey(milestone.dueDate);
+		const openTasks = openCount(view);
+		const openPoints = openPointsByMilestone.get(milestoneKey(milestone.id)) ?? 0;
+		const countLabel = openTasks ? (openPoints ? `${openTasks} · ${openPoints} pts` : String(openTasks)) : "";
+		const countTitle = openTasks
+			? `${openTasks} open task${openTasks === 1 ? "" : "s"}, ${openPoints} story point${openPoints === 1 ? "" : "s"} left`
+			: undefined;
 		return (
 			<div key={milestone.id}>
 				<Link
@@ -184,8 +198,18 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 					<span className="tt-nav-icon" style={hasChildren ? undefined : { color: listColor(milestone.id) }}>
 						{hasChildren ? <IconFolder size={16} /> : <IconList size={16} />}
 					</span>
-					<span className="tt-nav-label" title={milestone.title}>
-						{milestone.title}
+					<span className="tt-nav-label-wrap">
+						<span className="tt-nav-label" title={milestone.title}>
+							{milestone.title}
+						</span>
+						{due && (
+							<span
+								className={`tt-nav-due ${due < today && openTasks ? "is-overdue" : ""}`}
+								title={`Due ${formatDay(due, { weekday: "short", month: "short", day: "numeric", year: "numeric" })}`}
+							>
+								{relativeDayLabel(due, today)}
+							</span>
+						)}
 					</span>
 					<span
 						className="tt-nav-more"
@@ -199,7 +223,9 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 					>
 						<IconMore size={14} />
 					</span>
-					<span className="tt-nav-count">{openCount(view) || ""}</span>
+					<span className="tt-nav-count" title={countTitle}>
+						{countLabel}
+					</span>
 					{menuFor === milestone.id && (
 						<ListMenu
 							milestone={milestone}
