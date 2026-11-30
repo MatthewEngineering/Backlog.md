@@ -230,6 +230,27 @@ html.dark .tt-root {
 	color: var(--tt-overdue);
 }
 
+.tt-date-row {
+	cursor: pointer;
+	padding-left: 10px;
+}
+
+.tt-date-row.is-empty {
+	cursor: default;
+	color: var(--tt-text-3);
+}
+
+.tt-date-row.is-overdue .tt-nav-label,
+.tt-date-row.is-overdue .tt-nav-icon {
+	color: var(--tt-overdue);
+}
+
+.tt-date-task {
+	height: 30px;
+	padding-left: 52px;
+	font-size: 13px;
+}
+
 .tt-nav-count {
 	white-space: nowrap;
 	font-size: 12px;

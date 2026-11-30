@@ -1,5 +1,5 @@
 import { type ReactNode, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { milestoneKey } from "../../core/milestones";
 import type { Milestone, Task } from "../../types";
 import {
@@ -17,10 +17,24 @@ import {
 	IconWeek,
 } from "./icons";
 import { milestoneRows } from "./milestoneStats";
-import { buildListTree, type ListNode, relativeDayLabel, tasksForView, type ViewSpec } from "./model";
-import { formatDay, storedDateToDayKey } from "../utils/planning";
+import { buildListTree, compareTasks, type ListNode, relativeDayLabel, tasksForView, type ViewSpec } from "./model";
+import { addDays, type DayKey, dueDayKey, formatDay, storedDateToDayKey } from "../utils/planning";
 import { Popover, taskDropHandlers } from "./parts";
 import { useTick } from "./store";
+
+/** How many days, from today, the sidebar's Dates section lists. */
+const DATE_DAYS = 14;
+
+/** "3 · 5 pts", or just "3" when none of the tasks carry points. */
+function countText(count: number, points: number): string {
+	if (!count) return "";
+	return points ? `${count} · ${points} pts` : String(count);
+}
+
+function countHint(count: number, points: number): string | undefined {
+	if (!count) return undefined;
+	return `${count} open task${count === 1 ? "" : "s"}, ${points} story point${points === 1 ? "" : "s"} left`;
+}
 
 const LIST_DRAG_TYPE = "application/x-backlog-list";
 
@@ -72,6 +86,7 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 			return new Set();
 		}
 	});
+	const location = useLocation();
 	const [dialog, setDialog] = useState<ListDialog | null>(null);
 	const [menuFor, setMenuFor] = useState<string | null>(null);
 
@@ -97,6 +112,33 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 		const rows = milestoneRows(tasks, milestones, { statuses, today, period: { from: today, to: today } });
 		return new Map(rows.map((row) => [milestoneKey(row.milestone.id), row.openPoints]));
 	}, [tasks, milestones, statuses, today]);
+	/** Open tasks by their own due date: everything before today, then each of the next DATE_DAYS days. */
+	const dateGroups = useMemo(() => {
+		const days: DayKey[] = Array.from({ length: DATE_DAYS }, (_, index) => addDays(today, index));
+		const byDay = new Map<string, Task[]>([["overdue", []], ...days.map((day): [string, Task[]] => [day, []])]);
+		for (const task of tasks) {
+			if (isDone(task)) continue;
+			const due = dueDayKey(task);
+			if (!due) continue;
+			byDay.get(due < today ? "overdue" : due)?.push(task);
+		}
+		const group = (key: string, label: string, hint: string, day?: DayKey) => {
+			const list = [...(byDay.get(key) ?? [])].sort(compareTasks);
+			return { key, label, hint, day, tasks: list, points: list.reduce((sum, task) => sum + (task.storyPoints ?? 0), 0) };
+		};
+		return [
+			group("overdue", "Overdue", "Open tasks due before today"),
+			...days.map((day) =>
+				group(day, relativeDayLabel(day, today), formatDay(day, { weekday: "long", month: "long", day: "numeric" }), day),
+			),
+		];
+	}, [tasks, today, isDone]);
+	const taskLink = (task: Task) => {
+		const next = new URLSearchParams(location.search);
+		next.set("task", task.id);
+		return `${location.pathname}?${next.toString()}`;
+	};
+
 	const smart: Array<{ view: ViewSpec; label: string; icon: ReactNode; onDrop?: (task: Task) => void }> = [
 		{
 			view: { kind: "today" },
@@ -160,10 +202,8 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 		const due = storedDateToDayKey(milestone.dueDate);
 		const openTasks = openCount(view);
 		const openPoints = openPointsByMilestone.get(milestoneKey(milestone.id)) ?? 0;
-		const countLabel = openTasks ? (openPoints ? `${openTasks} · ${openPoints} pts` : String(openTasks)) : "";
-		const countTitle = openTasks
-			? `${openTasks} open task${openTasks === 1 ? "" : "s"}, ${openPoints} story point${openPoints === 1 ? "" : "s"} left`
-			: undefined;
+		const countLabel = countText(openTasks, openPoints);
+		const countTitle = countHint(openTasks, openPoints);
 		return (
 			<div key={milestone.id}>
 				<Link
@@ -319,6 +359,72 @@ export default function Sidebar({ current, onNavigate, footer }: SidebarProps) {
 							)}
 						</>
 					)}
+				</div>
+
+				<div className="tt-section">
+					<div className="tt-section-head" onClick={() => toggle("section:dates")}>
+						<span className={`tt-caret ${collapsed.has("section:dates") ? "" : "is-open"}`}>
+							<IconCaret />
+						</span>
+						<span className="tt-section-title">Dates</span>
+					</div>
+					{!collapsed.has("section:dates") &&
+						dateGroups.map((group) => {
+							if (group.key === "overdue" && group.tasks.length === 0) return null;
+							// Day rows start folded; the set records the ones opened.
+							const openKey = `open:date:${group.key}`;
+							const isOpen = collapsed.has(openKey) && group.tasks.length > 0;
+							const overdue = group.key === "overdue";
+							const { day } = group;
+							return (
+								<div key={group.key}>
+									<div
+										className={`tt-nav-item tt-date-row ${overdue ? "is-overdue" : ""} ${group.tasks.length ? "" : "is-empty"}`}
+										role="button"
+										tabIndex={0}
+										title={group.hint}
+										onClick={() => group.tasks.length && toggle(openKey)}
+										onKeyDown={(event) => {
+											if ((event.key === "Enter" || event.key === " ") && group.tasks.length) {
+												event.preventDefault();
+												toggle(openKey);
+											}
+										}}
+										{...(day ? taskDropHandlers((task) => void updateTask(task, { dueDate: day }, { dueDate: day }), tasks) : {})}
+									>
+										<span
+											className={`tt-caret ${isOpen ? "is-open" : ""}`}
+											style={{ visibility: group.tasks.length ? "visible" : "hidden" }}
+										>
+											<IconCaret />
+										</span>
+										<span className="tt-nav-icon">
+											<IconWeek size={16} />
+										</span>
+										<span className="tt-nav-label">{group.label}</span>
+										<span className="tt-nav-count" title={countHint(group.tasks.length, group.points)}>
+											{countText(group.tasks.length, group.points)}
+										</span>
+									</div>
+									{isOpen &&
+										group.tasks.map((task) => (
+											<Link
+												key={task.id}
+												to={taskLink(task)}
+												onClick={onNavigate}
+												className={`tt-nav-item tt-date-task ${location.search.toLowerCase().includes(`task=${task.id.toLowerCase()}`) ? "is-active" : ""}`}
+												title={task.title}
+											>
+												<span className="tt-nav-label">{task.title}</span>
+												{overdue && dueDayKey(task) && (
+													<span className="tt-nav-due is-overdue">{relativeDayLabel(dueDayKey(task) as DayKey, today)}</span>
+												)}
+												<span className="tt-nav-count">{task.storyPoints ? `${task.storyPoints} pts` : ""}</span>
+											</Link>
+										))}
+								</div>
+							);
+						})}
 				</div>
 
 				{labels.length > 0 && (
